@@ -94,6 +94,25 @@ https://your-tunnel-host.example.com
 
 You will configure your MCP client with the public `/mcp` URL after setup.
 
+If your reverse proxy uses one shared host for multiple MCP servers, give
+DevSpace a unique base path:
+
+```bash
+DEVSPACE_BASE_PATH="/xxk_gpt" devspace serve
+```
+
+Or for one run:
+
+```bash
+devspace serve --base-path /xxk_gpt
+```
+
+Then configure your MCP client with:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/mcp
+```
+
 When the client connects, DevSpace opens an Owner password approval page. Enter
 the Owner password printed by `devspace init`. It is also stored in:
 
@@ -115,6 +134,12 @@ Most users should connect through a public HTTPS tunnel:
 
 ```text
 https://your-tunnel-host.example.com/mcp
+```
+
+With `DEVSPACE_BASE_PATH=/xxk_gpt`, connect to:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/mcp
 ```
 
 > [!NOTE]

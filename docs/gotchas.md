@@ -65,6 +65,35 @@ If you saved the wrong value:
 npx @waishnav/devspace config set publicBaseUrl https://your-tunnel-host.example.com
 ```
 
+## Shared Host Path Conflicts
+
+If `/mcp` is too generic on a shared reverse proxy host, use a base path instead
+of relying on path rewrite:
+
+```bash
+DEVSPACE_BASE_PATH="/xxk_gpt" npx @waishnav/devspace serve
+```
+
+Or for one run:
+
+```bash
+npx @waishnav/devspace serve --base-path /xxk_gpt
+```
+
+Configure the MCP client with:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/mcp
+```
+
+The protected resource metadata URL includes the full MCP resource path:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/.well-known/oauth-protected-resource/xxk_gpt/mcp
+```
+
+For NPS, set URL route to `/xxk_gpt` and target the DevSpace host and port.
+
 ## Tunnel URL Changed
 
 Temporary tunnels often change URLs between runs.

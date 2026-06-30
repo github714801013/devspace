@@ -2,6 +2,7 @@
 import { createRequire } from "node:module";
 import { stdin as input, stdout as output } from "node:process";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as prompts from "@clack/prompts";
 import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { satisfies } from "semver";
@@ -27,8 +28,9 @@ async function main(argv: string[]): Promise<void> {
 
   switch (command) {
     case "serve":
+      const serveOptions = parseServeArgs(args);
       await ensureConfigured();
-      await serve();
+      await serve(serveOptions);
       return;
     case "init":
       await runInit({ force: args.includes("--force") });
@@ -46,6 +48,26 @@ async function main(argv: string[]): Promise<void> {
       printVersion();
       return;
   }
+}
+
+export function parseServeArgs(args: string[]): { basePath?: string } {
+  const parsed: { basePath?: string } = {};
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--base-path") {
+      const value = args[index + 1];
+      if (!value) throw new Error("Missing --base-path value.");
+      parsed.basePath = value;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--base-path=")) {
+      parsed.basePath = arg.slice("--base-path=".length);
+      continue;
+    }
+    throw new Error(`Unknown serve option: ${arg}`);
+  }
+  return parsed;
 }
 
 function normalizeCommand(command: string | undefined): Command {
@@ -133,6 +155,7 @@ async function runInit({ force }: { force: boolean }): Promise<void> {
       port,
       allowedRoots,
       publicBaseUrl,
+      basePath: files.config.basePath,
     };
     const auth = {
       ownerToken: files.auth.ownerToken ?? generateOwnerToken(),
@@ -144,8 +167,8 @@ async function runInit({ force }: { force: boolean }): Promise<void> {
     const lines = [
       `Config: ${configPath}`,
       `Auth: ${authPath}`,
-      `Local MCP URL: http://${config.host}:${config.port}/mcp`,
-      ...(publicBaseUrl ? [`Public MCP URL: ${publicBaseUrl}/mcp`] : []),
+      `Local MCP URL: http://${config.host}:${config.port}${joinBasePath(config.basePath, "/mcp")}`,
+      ...(publicBaseUrl ? [`Public MCP URL: ${new URL(joinBasePath(config.basePath, "/mcp"), publicBaseUrl).toString()}`] : []),
     ];
     prompts.note(lines.join("\n"), "DevSpace configured");
     prompts.note(
@@ -166,7 +189,7 @@ async function runInit({ force }: { force: boolean }): Promise<void> {
   }
 }
 
-async function serve(): Promise<void> {
+async function serve(options: { basePath?: string } = {}): Promise<void> {
   const sqliteStatus = checkSqliteNative();
   if (sqliteStatus !== "ok") {
     throw new Error(
@@ -181,10 +204,13 @@ async function serve(): Promise<void> {
   }
 
   const { createServer } = await import("./server.js");
-  const config = loadConfig();
+  const config = loadConfig({
+    ...process.env,
+    ...(options.basePath === undefined ? {} : { DEVSPACE_BASE_PATH: options.basePath }),
+  });
   const { app, close } = createServer(config);
   const httpServer = app.listen(config.port, config.host, () => {
-    console.log(`devspace listening on http://${config.host}:${config.port}/mcp`);
+    console.log(`devspace listening on http://${config.host}:${config.port}${joinBasePath(config.basePath, "/mcp")}`);
     console.log(`public base url: ${config.publicBaseUrl}`);
     console.log(`allowed roots: ${config.allowedRoots.join(", ")}`);
     console.log(`allowed hosts: ${config.allowedHosts.join(", ")}`);
@@ -219,8 +245,8 @@ async function runDoctor(): Promise<void> {
 
   try {
     const config = loadConfig();
-    console.log(`Local MCP URL: http://${config.host}:${config.port}/mcp`);
-    console.log(`Public MCP URL: ${new URL("/mcp", config.publicBaseUrl).toString()}`);
+    console.log(`Local MCP URL: http://${config.host}:${config.port}${joinBasePath(config.basePath, "/mcp")}`);
+    console.log(`Public MCP URL: ${new URL(joinBasePath(config.basePath, "/mcp"), config.publicBaseUrl).toString()}`);
     console.log(`Allowed roots: ${config.allowedRoots.join(", ")}`);
     console.log(`Allowed hosts: ${config.allowedHosts.join(", ")}`);
   } catch (error) {
@@ -263,7 +289,7 @@ function printHelp(): void {
       "",
       "Usage:",
       "  devspace                 Run first-time setup if needed, then start the server",
-      "  devspace serve           Start the server",
+      "  devspace serve [--base-path /path]  Start the server",
       "  devspace init            Create or update ~/.devspace/config.json and auth.json",
       "  devspace doctor          Show config, runtime, and native dependency status",
       "  devspace config get      Print persisted config",
@@ -272,8 +298,14 @@ function printHelp(): void {
       "",
       "For temporary tunnels:",
       "  DEVSPACE_PUBLIC_BASE_URL=https://example.trycloudflare.com devspace serve",
+      "  DEVSPACE_BASE_PATH=/xxk_gpt devspace serve",
     ].join("\n"),
   );
+}
+
+function joinBasePath(basePath: string | undefined, path: string): string {
+  const normalized = basePath?.replace(/\/+$/, "") ?? "";
+  return `${normalized}${path}`;
 }
 
 function printVersion(): void {
@@ -393,7 +425,9 @@ function checkBashShell(): string {
   }
 }
 
-main(process.argv.slice(2)).catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

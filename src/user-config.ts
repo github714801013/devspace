@@ -14,6 +14,7 @@ export interface DevspaceUserConfig {
   port?: number;
   allowedRoots?: string[];
   publicBaseUrl?: string | null;
+  basePath?: string;
   allowedHosts?: string[];
   stateDir?: string;
   worktreeRoot?: string;

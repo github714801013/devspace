@@ -74,6 +74,37 @@ Configure the MCP client with the full MCP endpoint:
 https://your-tunnel-host.example.com/mcp
 ```
 
+If your reverse proxy shares a host with other MCP servers and does not rewrite
+paths, run DevSpace under a base path:
+
+```bash
+DEVSPACE_BASE_PATH="/xxk_gpt" npx @waishnav/devspace serve
+```
+
+Or override it for one run:
+
+```bash
+npx @waishnav/devspace serve --base-path /xxk_gpt
+```
+
+Then configure the MCP client with:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/mcp
+```
+
+OAuth metadata is also served below the same prefix, including:
+
+```text
+https://your-tunnel-host.example.com/xxk_gpt/.well-known/oauth-protected-resource/xxk_gpt/mcp
+```
+
+For NPS-style prefix routing, set the URL route to:
+
+```text
+/xxk_gpt
+```
+
 ## Start The Server
 
 Run:

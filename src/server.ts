@@ -4,7 +4,12 @@ import { access, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
-import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { authorizationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/authorize.js";
+import { clientRegistrationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/register.js";
+import { metadataHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/metadata.js";
+import { revocationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/revoke.js";
+import { tokenHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/token.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
@@ -347,8 +352,76 @@ function newFilePatch(path: string, content: string): string {
     .join("\n");
 }
 
+export function routePath(basePath: string, path: string): string {
+  return `${basePath}${path}`;
+}
+
+export function urlPath(basePath: string, path: string): string {
+  return routePath(basePath, path);
+}
+
+function publicBasePathUrl(config: ServerConfig): URL {
+  return new URL(config.basePath || "/", config.publicBaseUrl);
+}
+
 function assetBaseUrl(config: ServerConfig): string {
-  return `${config.publicBaseUrl.replace(/\/+$/, "")}/mcp-app-assets`;
+  return `${config.publicBaseUrl.replace(/\/+$/, "")}${urlPath(config.basePath, "/mcp-app-assets")}`;
+}
+
+export function oauthEndpointUrl(config: ServerConfig, path: string): string {
+  return new URL(urlPath(config.basePath, path), config.publicBaseUrl).href;
+}
+
+function createBasePathOAuthRouter(options: {
+  config: ServerConfig;
+  provider: SingleUserOAuthProvider;
+  issuerUrl: URL;
+  resourceServerUrl: URL;
+}): express.Router {
+  const { config, provider, issuerUrl, resourceServerUrl } = options;
+  const authorizationEndpoint = oauthEndpointUrl(config, "/authorize");
+  const tokenEndpoint = oauthEndpointUrl(config, "/token");
+  const registrationEndpoint = provider.clientsStore.registerClient
+    ? oauthEndpointUrl(config, "/register")
+    : undefined;
+  const revocationEndpoint = oauthEndpointUrl(config, "/revoke");
+  const oauthMetadata = {
+    issuer: issuerUrl.href,
+    authorization_endpoint: authorizationEndpoint,
+    response_types_supported: ["code"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint: tokenEndpoint,
+    token_endpoint_auth_methods_supported: ["client_secret_post", "none"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    scopes_supported: config.oauth.scopes,
+    revocation_endpoint: revocationEndpoint,
+    revocation_endpoint_auth_methods_supported: ["client_secret_post"],
+    registration_endpoint: registrationEndpoint,
+  };
+  const protectedResourceMetadata = {
+    resource: resourceServerUrl.href,
+    authorization_servers: [oauthMetadata.issuer],
+    scopes_supported: config.oauth.scopes,
+    resource_name: "DevSpace",
+  };
+  const router = express.Router();
+  const resourcePath = resourceServerUrl.pathname && resourceServerUrl.pathname !== "/"
+    ? resourceServerUrl.pathname
+    : "";
+
+  router.use("/authorize", authorizationHandler({ provider }));
+  router.use("/token", tokenHandler({ provider }));
+  router.use(
+    `/.well-known/oauth-protected-resource${resourcePath}`,
+    metadataHandler(protectedResourceMetadata),
+  );
+  router.use("/.well-known/oauth-authorization-server", metadataHandler(oauthMetadata));
+  if (registrationEndpoint) {
+    router.use("/register", clientRegistrationHandler({ clientsStore: provider.clientsStore }));
+  }
+  router.use("/revoke", revocationHandler({ provider }));
+
+  return router;
 }
 
 function uiManifestUrl(): URL {
@@ -1532,13 +1605,18 @@ export function createServer(config = loadConfig()): RunningServer {
     ...(allowedHosts ? { allowedHosts } : {}),
   });
   const transports = new Map<string, Transport>();
-  const mcpUrl = new URL("/mcp", config.publicBaseUrl);
+  const baseUrl = publicBasePathUrl(config);
+  const mcpUrl = new URL(urlPath(config.basePath, "/mcp"), config.publicBaseUrl);
   const resourceServerUrl = resourceUrlFromServerUrl(mcpUrl);
+  const resourceMetadataUrl = new URL(
+    routePath(config.basePath, new URL(getOAuthProtectedResourceMetadataUrl(resourceServerUrl)).pathname),
+    config.publicBaseUrl,
+  ).href;
   const oauthProvider = new SingleUserOAuthProvider(config.oauth, mcpUrl, config.stateDir);
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
     requiredScopes: [config.oauth.scopes[0] ?? "devspace"],
-    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
+    resourceMetadataUrl,
   });
   const workspaceStore = createWorkspaceStore(config.stateDir);
   const workspaces = new WorkspaceRegistry(config, workspaceStore);
@@ -1557,7 +1635,7 @@ export function createServer(config = loadConfig()): RunningServer {
     res.on("finish", () => {
       const path = requestPath(req);
       if (!config.logging.requests) return;
-      if (!config.logging.assets && path.startsWith("/mcp-app-assets")) return;
+      if (!config.logging.assets && path.startsWith(routePath(config.basePath, "/mcp-app-assets"))) return;
 
       logEvent(config.logging, "info", "http_request", {
         requestId,
@@ -1573,23 +1651,22 @@ export function createServer(config = loadConfig()): RunningServer {
   });
 
   app.use(
-    mcpAuthRouter({
+    config.basePath || "/",
+    createBasePathOAuthRouter({
+      config,
       provider: oauthProvider,
-      issuerUrl: new URL(config.publicBaseUrl),
-      baseUrl: new URL(config.publicBaseUrl),
+      issuerUrl: baseUrl,
       resourceServerUrl,
-      scopesSupported: config.oauth.scopes,
-      resourceName: "DevSpace",
     }),
   );
 
-  app.options("/mcp-app-assets/{*asset}", (_req, res) => {
+  app.options(routePath(config.basePath, "/mcp-app-assets/{*asset}"), (_req, res) => {
     setAssetHeaders(res);
     res.sendStatus(204);
   });
 
   app.use(
-    "/mcp-app-assets",
+    routePath(config.basePath, "/mcp-app-assets"),
     express.static(uiBuildDirectory(), {
       immutable: true,
       maxAge: "1y",
@@ -1598,11 +1675,11 @@ export function createServer(config = loadConfig()): RunningServer {
     }),
   );
 
-  app.get("/healthz", (_req, res) => {
+  app.get(routePath(config.basePath, "/healthz"), (_req, res) => {
     res.json({ ok: true, name: "devspace" });
   });
 
-  app.all("/mcp", async (req, res) => {
+  app.all(routePath(config.basePath, "/mcp"), async (req, res) => {
     const requestId = res.locals.requestId as string | undefined;
     const sessionId = req.header("mcp-session-id");
     const initializeRequest = req.method === "POST" && isInitializeRequest(req.body);
@@ -1712,7 +1789,7 @@ if (await isMainModule()) {
   const { app, config, close } = createServer();
   const httpServer = app.listen(config.port, config.host, () => {
     console.log(
-      `devspace listening on http://${config.host}:${config.port}/mcp`,
+      `devspace listening on http://${config.host}:${config.port}${routePath(config.basePath, "/mcp")}`,
     );
     console.log(`allowed roots: ${config.allowedRoots.join(", ")}`);
     console.log("auth: oauth owner-token flow required");

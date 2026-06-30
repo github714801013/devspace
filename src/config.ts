@@ -17,6 +17,7 @@ export interface ServerConfig {
   allowedRoots: string[];
   allowedHosts: string[];
   publicBaseUrl: string;
+  basePath: string;
   toolMode: ToolMode;
   widgets: WidgetMode;
   stateDir: string;
@@ -151,6 +152,20 @@ function parseWidgetMode(value: string | undefined): WidgetMode {
   throw new Error(`Invalid DEVSPACE_WIDGETS: ${value}`);
 }
 
+function parseBasePath(value: string | undefined): string {
+  const raw = value?.trim();
+  if (!raw) return "";
+  if (!raw.startsWith("/")) {
+    throw new Error("DEVSPACE_BASE_PATH must start with /.");
+  }
+  if (raw.includes(" ") || raw.includes("?") || raw.includes("#")) {
+    throw new Error(`Invalid DEVSPACE_BASE_PATH: ${value}`);
+  }
+
+  const normalized = raw.replace(/\/+$/, "");
+  return normalized === "/" ? "" : normalized;
+}
+
 function parseRequiredSecret(value: string | undefined, name: string): string {
   const secret = value?.trim();
   if (!secret) {
@@ -219,6 +234,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     allowedRoots: parseAllowedRoots(env.DEVSPACE_ALLOWED_ROOTS ?? files.config.allowedRoots),
     allowedHosts: parseAllowedHosts(env.DEVSPACE_ALLOWED_HOSTS, derivedAllowedHosts),
     publicBaseUrl,
+    basePath: parseBasePath(env.DEVSPACE_BASE_PATH ?? files.config.basePath),
     toolMode: parseToolMode(env),
     widgets: parseWidgetMode(env.DEVSPACE_WIDGETS),
     stateDir: resolve(expandHomePath(env.DEVSPACE_STATE_DIR ?? files.config.stateDir ?? defaultStateDir())),

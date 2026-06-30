@@ -121,11 +121,24 @@ assert.throws(
 );
 
 assert.equal(loadConfig(baseEnv).publicBaseUrl, "http://127.0.0.1:7676");
+assert.equal(loadConfig(baseEnv).basePath, "");
 assert.deepEqual(loadConfig(baseEnv).allowedHosts, ["localhost", "127.0.0.1", "::1"]);
 
 assert.equal(
   loadConfig({ ...baseEnv, DEVSPACE_PUBLIC_BASE_URL: "https://abc.trycloudflare.com/" }).publicBaseUrl,
   "https://abc.trycloudflare.com",
+);
+assert.equal(
+  loadConfig({ ...baseEnv, DEVSPACE_BASE_PATH: "/xxk_gpt/" }).basePath,
+  "/xxk_gpt",
+);
+assert.throws(
+  () => loadConfig({ ...baseEnv, DEVSPACE_BASE_PATH: "xxk_gptmcp" }),
+  /DEVSPACE_BASE_PATH must start with \//,
+);
+assert.throws(
+  () => loadConfig({ ...baseEnv, DEVSPACE_BASE_PATH: "/xxk gptmcp" }),
+  /Invalid DEVSPACE_BASE_PATH/,
 );
 assert.deepEqual(
   loadConfig({ ...baseEnv, DEVSPACE_PUBLIC_BASE_URL: "https://abc.trycloudflare.com/" }).allowedHosts,
@@ -143,6 +156,7 @@ writeFileSync(
     port: 8787,
     allowedRoots: [process.cwd()],
     publicBaseUrl: "https://devspace.example.com",
+    basePath: "/from-file",
   }),
 );
 writeFileSync(
@@ -156,6 +170,7 @@ const fileConfig = loadConfig({ DEVSPACE_CONFIG_DIR: configDir });
 assert.equal(fileConfig.port, 8787);
 assert.equal(fileConfig.oauth.ownerToken, "persisted-owner-token-long-enough");
 assert.equal(fileConfig.publicBaseUrl, "https://devspace.example.com");
+assert.equal(fileConfig.basePath, "/from-file");
 assert.deepEqual(fileConfig.allowedHosts, [
   "localhost",
   "127.0.0.1",

@@ -21,6 +21,7 @@ DEVSPACE_CONFIG_DIR=/path/to/config npx @waishnav/devspace serve
 ```bash
 npx @waishnav/devspace init
 npx @waishnav/devspace serve
+npx @waishnav/devspace serve --base-path /xxk_gpt
 npx @waishnav/devspace doctor
 npx @waishnav/devspace config get
 npx @waishnav/devspace config set publicBaseUrl https://devspace.example.com
@@ -34,6 +35,7 @@ npx @waishnav/devspace config set publicBaseUrl https://devspace.example.com
 | `PORT` | Local port. Defaults to `7676`. |
 | `DEVSPACE_ALLOWED_ROOTS` | Comma-separated local roots that workspaces may open. |
 | `DEVSPACE_PUBLIC_BASE_URL` | Public origin for the server, without `/mcp`. |
+| `DEVSPACE_BASE_PATH` | Optional URL prefix for all DevSpace routes, such as `/xxk_gpt`. |
 | `DEVSPACE_ALLOWED_HOSTS` | Optional Host header allowlist override. |
 | `DEVSPACE_OAUTH_OWNER_TOKEN` | Owner password for OAuth approval. Must be at least 16 characters. |
 | `DEVSPACE_WORKTREE_ROOT` | Directory for managed Git worktrees. Defaults to `~/.devspace/worktrees`. |
@@ -55,6 +57,25 @@ MCP clients discover metadata from:
 ```text
 /.well-known/oauth-protected-resource/mcp
 /.well-known/oauth-authorization-server
+```
+
+When `DEVSPACE_BASE_PATH=/xxk_gpt`, these endpoints move under that prefix:
+
+```text
+/xxk_gpt/.well-known/oauth-protected-resource/xxk_gpt/mcp
+/xxk_gpt/.well-known/oauth-authorization-server
+```
+
+The MCP endpoint becomes:
+
+```text
+https://devspace.example.com/xxk_gpt/mcp
+```
+
+`--base-path` can override the environment variable for one server run:
+
+```bash
+npx @waishnav/devspace serve --base-path /xxk_gpt
 ```
 
 ## Tool Modes
@@ -137,6 +158,7 @@ previews in logs.
 DEVSPACE_OAUTH_OWNER_TOKEN="$(openssl rand -base64 32)" \
 DEVSPACE_ALLOWED_ROOTS="$HOME/personal,$HOME/work" \
 DEVSPACE_PUBLIC_BASE_URL="https://devspace.example.com" \
+DEVSPACE_BASE_PATH="/xxk_gpt" \
 DEVSPACE_WORKTREE_ROOT="$HOME/.devspace/worktrees" \
 DEVSPACE_TOOL_MODE="minimal" \
 DEVSPACE_WIDGETS="full" \
