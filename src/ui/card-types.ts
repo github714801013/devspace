@@ -47,6 +47,13 @@ export interface ToolResultCard {
     path?: string;
   }>;
   skillDiagnostics?: unknown[];
+  environment?: {
+    platform?: string;
+    label?: string;
+    pathStyle?: string;
+    shellExecution?: string;
+    guidance?: string;
+  };
   instruction?: string;
 }
 

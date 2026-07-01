@@ -43,11 +43,13 @@ import {
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { ProcessSessionManager, type ProcessSnapshot } from "./process-sessions.js";
 import { createReviewCheckpointManager } from "./review-checkpoints.js";
+import { runtimeEnvironment, runtimeEnvironmentInstruction } from "./runtime-environment.js";
 import { formatPathForPrompt } from "./skills.js";
 import { createWorkspaceStore } from "./workspace-store.js";
 import { formatAgentsPath, WorkspaceRegistry } from "./workspaces.js";
 
 type Transport = StreamableHTTPServerTransport;
+const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const WORKSPACE_APP_URI = "ui://devspace/workspace-app.html";
 const WORKSPACE_APP_MANIFEST_ENTRY = "workspace-app.html";
 const WRITE_TOOL_ANNOTATIONS = {
@@ -168,13 +170,14 @@ interface ToolLogFields {
 }
 
 function serverInstructions(config: ServerConfig): string {
+  const environmentInstruction = runtimeEnvironmentInstruction();
   const showChangesInstruction =
     config.widgets === "changes"
       ? " If you successfully create, edit, overwrite, delete, move, or apply patches to files in a turn, call show_changes exactly once for that workspace after the final related file change and before your final response so the user can inspect the aggregate diff for that turn. Do not call it after every individual change; do not skip it because individual file-change tools already returned diffs."
       : "";
 
   if (config.toolMode === "codex") {
-    return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree and reuse its workspaceId. Use ${toolNames.read} for direct file reads, apply_patch for all file modifications, exec_command for inspection, tests, builds, and other commands, and write_stdin to poll or interact with running processes. Follow instructions returned by ${toolNames.openWorkspace}; read applicable instruction and skill files before working in their scope.${showChangesInstruction}`;
+    return `${environmentInstruction} Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree and reuse its workspaceId. Use ${toolNames.read} for direct file reads, apply_patch for all file modifications, exec_command for inspection, tests, builds, and other commands, and write_stdin to poll or interact with running processes. Follow instructions returned by ${toolNames.openWorkspace}; read applicable instruction and skill files before working in their scope.${showChangesInstruction}`;
   }
 
   const inspection = config.toolMode !== "full"
@@ -187,7 +190,7 @@ function serverInstructions(config: ServerConfig): string {
 
   const agentsMd = `Follow instructions returned by ${toolNames.openWorkspace}. Before working under a path listed in availableAgentsFiles, use ${toolNames.read} to inspect that instruction file and follow it. `;
 
-  return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted modifications, ${toolNames.write} only for new files or complete rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not create or modify files with ${toolNames.shell}; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or any command whose purpose is to write project files.${showChangesInstruction}`;
+  return `${environmentInstruction} Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted modifications, ${toolNames.write} only for new files or complete rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not create or modify files with ${toolNames.shell}; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or any command whose purpose is to write project files.${showChangesInstruction}`;
 }
 function resultOutputSchema(extra: z.ZodRawShape = {}): z.ZodRawShape {
   return {
@@ -213,6 +216,14 @@ const workspaceAgentsFileOutputSchema = z.object({
 
 const workspaceAvailableAgentsFileOutputSchema = z.object({
   path: z.string(),
+});
+
+const runtimeEnvironmentOutputSchema = z.object({
+  platform: z.string(),
+  label: z.string(),
+  pathStyle: z.string(),
+  shellExecution: z.string(),
+  guidance: z.string(),
 });
 
 const reviewFileOutputSchema = z.object({
@@ -250,6 +261,24 @@ function requestLogFields(req: Request, config: ServerConfig): Record<string, un
     origin: req.header("origin"),
     referer: req.header("referer"),
     contentLength: req.header("content-length"),
+  };
+}
+
+function mcpRpcLogFields(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+
+  const rpcBody = body as {
+    id?: unknown;
+    method?: unknown;
+    params?: {
+      name?: unknown;
+    };
+  };
+
+  return {
+    rpcId: typeof rpcBody.id === "string" || typeof rpcBody.id === "number" ? rpcBody.id : undefined,
+    rpcMethod: typeof rpcBody.method === "string" ? rpcBody.method : undefined,
+    toolName: typeof rpcBody.params?.name === "string" ? rpcBody.params.name : undefined,
   };
 }
 
@@ -360,8 +389,12 @@ export function urlPath(basePath: string, path: string): string {
   return routePath(basePath, path);
 }
 
+function publicUrl(config: ServerConfig, path: string): URL {
+  return new URL(`${config.publicBaseUrl.replace(/\/+$/, "")}${urlPath(config.basePath, path)}`);
+}
+
 function publicBasePathUrl(config: ServerConfig): URL {
-  return new URL(config.basePath || "/", config.publicBaseUrl);
+  return publicUrl(config, "");
 }
 
 function assetBaseUrl(config: ServerConfig): string {
@@ -369,15 +402,15 @@ function assetBaseUrl(config: ServerConfig): string {
 }
 
 export function oauthEndpointUrl(config: ServerConfig, path: string): string {
-  return new URL(urlPath(config.basePath, path), config.publicBaseUrl).href;
+  return publicUrl(config, path).href;
 }
 
-function createBasePathOAuthRouter(options: {
+function createOAuthMetadata(options: {
   config: ServerConfig;
   provider: SingleUserOAuthProvider;
   issuerUrl: URL;
   resourceServerUrl: URL;
-}): express.Router {
+}) {
   const { config, provider, issuerUrl, resourceServerUrl } = options;
   const authorizationEndpoint = oauthEndpointUrl(config, "/authorize");
   const tokenEndpoint = oauthEndpointUrl(config, "/token");
@@ -404,24 +437,92 @@ function createBasePathOAuthRouter(options: {
     scopes_supported: config.oauth.scopes,
     resource_name: "DevSpace",
   };
-  const router = express.Router();
+
+  return { oauthMetadata, protectedResourceMetadata };
+}
+
+function registerOAuthMetadataRoutes(
+  router: express.Router,
+  config: ServerConfig,
+  resourceServerUrl: URL,
+  oauthMetadata: ReturnType<typeof createOAuthMetadata>["oauthMetadata"],
+  protectedResourceMetadata: ReturnType<typeof createOAuthMetadata>["protectedResourceMetadata"],
+  extraResourcePaths: string[] = [],
+): void {
   const resourcePath = resourceServerUrl.pathname && resourceServerUrl.pathname !== "/"
     ? resourceServerUrl.pathname
     : "";
+  const resourcePaths = Array.from(new Set([resourcePath, ...extraResourcePaths]));
+
+  for (const path of resourcePaths) {
+    router.use(
+      `/.well-known/oauth-protected-resource${path}`,
+      (req, res) => {
+        if (trustedProxyAuthMatches(config, req)) {
+          const { authorization_servers: _authorizationServers, ...trustedProxyMetadata } = protectedResourceMetadata;
+          res.json(trustedProxyMetadata);
+          return;
+        }
+        res.json(protectedResourceMetadata);
+      },
+    );
+  }
+  router.use("/.well-known/oauth-authorization-server", metadataHandler(oauthMetadata));
+}
+
+function createBasePathOAuthRouter(options: {
+  config: ServerConfig;
+  provider: SingleUserOAuthProvider;
+  issuerUrl: URL;
+  resourceServerUrl: URL;
+}): express.Router {
+  const { config, provider, resourceServerUrl } = options;
+  const { oauthMetadata, protectedResourceMetadata } = createOAuthMetadata(options);
+  const router = express.Router();
 
   router.use("/authorize", authorizationHandler({ provider }));
   router.use("/token", tokenHandler({ provider }));
-  router.use(
-    `/.well-known/oauth-protected-resource${resourcePath}`,
-    metadataHandler(protectedResourceMetadata),
-  );
-  router.use("/.well-known/oauth-authorization-server", metadataHandler(oauthMetadata));
-  if (registrationEndpoint) {
+  registerOAuthMetadataRoutes(router, config, resourceServerUrl, oauthMetadata, protectedResourceMetadata, [
+    routePath(config.basePath, "/mcp"),
+  ]);
+  if (oauthMetadata.registration_endpoint) {
     router.use("/register", clientRegistrationHandler({ clientsStore: provider.clientsStore }));
   }
   router.use("/revoke", revocationHandler({ provider }));
 
   return router;
+}
+
+function createRootOAuthMetadataRouter(options: {
+  config: ServerConfig;
+  provider: SingleUserOAuthProvider;
+  issuerUrl: URL;
+  resourceServerUrl: URL;
+}): express.Router {
+  const { resourceServerUrl } = options;
+  const { config } = options;
+  const { oauthMetadata, protectedResourceMetadata } = createOAuthMetadata(options);
+  const router = express.Router();
+
+  registerOAuthMetadataRoutes(router, config, resourceServerUrl, oauthMetadata, protectedResourceMetadata, [
+    routePath(config.basePath, "/mcp"),
+  ]);
+
+  return router;
+}
+
+export function isLoopbackRequestIp(ip: string | undefined): boolean {
+  if (!ip) return false;
+  if (LOOPBACK_ADDRESSES.has(ip)) return true;
+  if (ip.startsWith("::ffff:127.")) return true;
+  return ip.startsWith("127.");
+}
+
+export function trustedProxyAuthMatches(config: ServerConfig, req: Request): boolean {
+  if (!config.trustedProxyAuth) return false;
+  const receivedSecret = req.header(config.trustedProxyAuth.headerName);
+  if (!receivedSecret || receivedSecret !== config.trustedProxyAuth.headerValue) return false;
+  return isLoopbackRequestIp(requestIp(req, config.logging.trustProxy));
 }
 
 function uiManifestUrl(): URL {
@@ -794,6 +895,7 @@ function createMcpServer(
         availableAgentsFiles: z.array(workspaceAvailableAgentsFileOutputSchema),
         skills: z.array(workspaceSkillOutputSchema),
         skillDiagnostics: z.array(z.unknown()),
+        environment: runtimeEnvironmentOutputSchema,
         instruction: z.string(),
       },
       ...toolWidgetDescriptorMeta(config, "workspace"),
@@ -825,6 +927,8 @@ function createMcpServer(
       const instruction = config.skillsEnabled
         ? "Use this workspaceId in all subsequent tool calls for this project. Do not call open_workspace again for this same folder unless this workspaceId stops working, the user asks to reopen, or you switch to a different folder/worktree. Follow loaded agentsFiles instructions. Before working under a path listed in availableAgentsFiles, read that instruction file. When a task matches an available skill in skills, read its path before proceeding."
         : "Use this workspaceId in all subsequent tool calls for this project. Do not call open_workspace again for this same folder unless this workspaceId stops working, the user asks to reopen, or you switch to a different folder/worktree. Follow loaded agentsFiles instructions. Before working under a path listed in availableAgentsFiles, read that instruction file.";
+      const environment = runtimeEnvironment();
+      const environmentInstruction = runtimeEnvironmentInstruction(environment);
       const resultContent: ToolContent[] = [
         {
           type: "text" as const,
@@ -832,6 +936,7 @@ function createMcpServer(
             `Opened workspace ${workspace.id}`,
             `Root: ${workspace.root}`,
             `Mode: ${workspace.mode}`,
+            environmentInstruction,
             loadedAgentsFiles.length > 0
               ? `Loaded project instructions: ${loadedAgentsFiles.map((file) => file.path).join(", ")}`
               : undefined,
@@ -867,6 +972,7 @@ function createMcpServer(
               skills: visibleSkills.length,
               skillDiagnostics: workspace.skillDiagnostics.length,
             },
+            environment,
           },
         },
         structuredContent: {
@@ -879,6 +985,7 @@ function createMcpServer(
           availableAgentsFiles: availableAgentsFileOutputs,
           skills: visibleSkills,
           skillDiagnostics: workspace.skillDiagnostics,
+          environment,
           instruction,
         },
       };
@@ -924,7 +1031,13 @@ function createMcpServer(
           .optional()
           .describe("Maximum number of lines to read."),
       },
-      outputSchema: resultOutputSchema(),
+      outputSchema: resultOutputSchema({
+        startLine: z.number().int().positive().optional(),
+        endLine: z.number().int().nonnegative().optional(),
+        lineCount: z.number().int().nonnegative().optional(),
+        truncated: z.boolean().optional(),
+        nextOffset: z.number().int().positive().optional(),
+      }),
       ...toolWidgetDescriptorMeta(config, "read"),
       annotations: { readOnlyHint: true },
     },
@@ -955,6 +1068,9 @@ function createMcpServer(
         ...textSummary(response.content),
         offset: input.offset ?? 1,
         limited: input.limit !== undefined,
+        endLine: response.details?.endLine,
+        truncated: response.details?.truncated,
+        nextOffset: response.details?.nextOffset,
       };
       logToolCall(config, {
         tool: toolNames.read,
@@ -977,6 +1093,11 @@ function createMcpServer(
         },
         structuredContent: {
           result: contentText(response.content),
+          startLine: response.details?.startLine,
+          endLine: response.details?.endLine,
+          lineCount: response.details?.lineCount,
+          truncated: response.details?.truncated,
+          nextOffset: response.details?.nextOffset,
         },
       };
     },
@@ -1606,12 +1727,12 @@ export function createServer(config = loadConfig()): RunningServer {
   });
   const transports = new Map<string, Transport>();
   const baseUrl = publicBasePathUrl(config);
-  const mcpUrl = new URL(urlPath(config.basePath, "/mcp"), config.publicBaseUrl);
+  const mcpUrl = publicUrl(config, "/mcp");
   const resourceServerUrl = resourceUrlFromServerUrl(mcpUrl);
-  const resourceMetadataUrl = new URL(
-    routePath(config.basePath, new URL(getOAuthProtectedResourceMetadataUrl(resourceServerUrl)).pathname),
-    config.publicBaseUrl,
-  ).href;
+  const resourceMetadataUrl = `${config.publicBaseUrl.replace(/\/+$/, "")}${routePath(
+    config.basePath,
+    new URL(getOAuthProtectedResourceMetadataUrl(resourceServerUrl)).pathname,
+  )}`;
   const oauthProvider = new SingleUserOAuthProvider(config.oauth, mcpUrl, config.stateDir);
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
@@ -1651,6 +1772,15 @@ export function createServer(config = loadConfig()): RunningServer {
   });
 
   app.use(
+    createRootOAuthMetadataRouter({
+      config,
+      provider: oauthProvider,
+      issuerUrl: baseUrl,
+      resourceServerUrl,
+    }),
+  );
+
+  app.use(
     config.basePath || "/",
     createBasePathOAuthRouter({
       config,
@@ -1683,33 +1813,46 @@ export function createServer(config = loadConfig()): RunningServer {
     const requestId = res.locals.requestId as string | undefined;
     const sessionId = req.header("mcp-session-id");
     const initializeRequest = req.method === "POST" && isInitializeRequest(req.body);
+    const trustedProxyAuth = trustedProxyAuthMatches(config, req);
 
-    await new Promise<void>((resolve, reject) => {
-      bearerAuth(req, res, (error?: unknown) => {
-        if (error) reject(error);
-        else resolve();
-      });
-    });
-    if (res.headersSent) return;
-
-    if (!req.auth?.resource || !checkResourceAllowed({ requestedResource: req.auth.resource, configuredResource: resourceServerUrl })) {
-      logEvent(config.logging, "warn", "auth_denied", {
+    if (trustedProxyAuth) {
+      logEvent(config.logging, "info", "auth_bypassed", {
         requestId,
         method: req.method,
         path: requestPath(req),
-        reason: "invalid_oauth_resource",
+        reason: "trusted_proxy_header",
         ...requestLogFields(req, config),
       });
-      sendJsonRpcError(res, 401, -32001, "Unauthorized");
-      return;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        bearerAuth(req, res, (error?: unknown) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+      if (res.headersSent) return;
+
+      if (!req.auth?.resource || !checkResourceAllowed({ requestedResource: req.auth.resource, configuredResource: resourceServerUrl })) {
+        logEvent(config.logging, "warn", "auth_denied", {
+          requestId,
+          method: req.method,
+          path: requestPath(req),
+          reason: "invalid_oauth_resource",
+          ...requestLogFields(req, config),
+        });
+        sendJsonRpcError(res, 401, -32001, "Unauthorized");
+        return;
+      }
     }
 
-    logEvent(config.logging, "debug", "mcp_request", {
+    logEvent(config.logging, "info", "mcp_rpc_request", {
       requestId,
       method: req.method,
       sessionIdPresent: Boolean(sessionId),
       sessionIdPrefix: sessionIdPrefix(sessionId),
       isInitialize: initializeRequest,
+      ...mcpRpcLogFields(req.body),
+      ...requestLogFields(req, config),
     });
 
     try {

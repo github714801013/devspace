@@ -14,6 +14,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   oauth: OAuthConfig;
+  trustedProxyAuth: TrustedProxyAuthConfig | undefined;
   allowedRoots: string[];
   allowedHosts: string[];
   publicBaseUrl: string;
@@ -26,6 +27,11 @@ export interface ServerConfig {
   skillPaths: string[];
   agentDir: string;
   logging: LoggingConfig;
+}
+
+export interface TrustedProxyAuthConfig {
+  headerName: string;
+  headerValue: string;
 }
 
 function parsePort(value: string | number | undefined): number {
@@ -199,6 +205,24 @@ function parseOAuthConfig(env: NodeJS.ProcessEnv, ownerToken: string | undefined
   };
 }
 
+function parseTrustedProxyAuthConfig(env: NodeJS.ProcessEnv): TrustedProxyAuthConfig | undefined {
+  const headerValue = env.DEVSPACE_TRUSTED_PROXY_HEADER_VALUE?.trim();
+  if (!headerValue) return undefined;
+  if (headerValue.length < 16) {
+    throw new Error("DEVSPACE_TRUSTED_PROXY_HEADER_VALUE must be at least 16 characters long.");
+  }
+
+  const headerName = env.DEVSPACE_TRUSTED_PROXY_HEADER_NAME?.trim() || "x-devspace-tunnel-secret";
+  if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(headerName)) {
+    throw new Error(`Invalid DEVSPACE_TRUSTED_PROXY_HEADER_NAME: ${headerName}`);
+  }
+
+  return {
+    headerName: headerName.toLowerCase(),
+    headerValue,
+  };
+}
+
 function defaultStateDir(): string {
   return join(homedir(), ".local", "share", "devspace");
 }
@@ -216,7 +240,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const host = env.HOST ?? files.config.host ?? "127.0.0.1";
   const port = parsePort(env.PORT ?? files.config.port);
   const publicBaseUrl = parsePublicBaseUrl(
-    env.DEVSPACE_PUBLIC_BASE_URL ?? files.config.publicBaseUrl ?? localPublicBaseUrl(host, port),
+    firstNonBlank(env.DEVSPACE_PUBLIC_BASE_URL, files.config.publicBaseUrl) ?? localPublicBaseUrl(host, port),
   );
   const derivedAllowedHosts = [
     "localhost",
@@ -231,6 +255,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host,
     port,
     oauth: parseOAuthConfig(env, files.auth.ownerToken),
+    trustedProxyAuth: parseTrustedProxyAuthConfig(env),
     allowedRoots: parseAllowedRoots(env.DEVSPACE_ALLOWED_ROOTS ?? files.config.allowedRoots),
     allowedHosts: parseAllowedHosts(env.DEVSPACE_ALLOWED_HOSTS, derivedAllowedHosts),
     publicBaseUrl,
@@ -244,6 +269,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     agentDir: resolve(expandHomePath(env.DEVSPACE_AGENT_DIR ?? files.config.agentDir ?? defaultAgentDir())),
     logging: parseLoggingConfig(env),
   };
+}
+
+function firstNonBlank(...values: Array<string | null | undefined>): string | undefined {
+  return values.find((value): value is string => value !== undefined && value !== null && value.trim() !== "");
 }
 
 function parsePublicBaseUrl(value: string): string {

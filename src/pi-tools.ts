@@ -1,4 +1,10 @@
 import {
+  execFile,
+  type ExecFileException,
+} from "node:child_process";
+import { Buffer } from "node:buffer";
+import { promisify } from "node:util";
+import {
   createBashTool,
   createEditTool,
   createFindTool,
@@ -16,7 +22,10 @@ import {
   type WriteToolInput,
   type AgentToolResult,
 } from "@earendil-works/pi-coding-agent";
+import { readTextFileRange } from "./file-range-reader.js";
 import { resolveAllowedPath } from "./roots.js";
+
+const execFileAsync = promisify(execFile);
 
 type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export type ToolResponse<TDetails = unknown> = {
@@ -24,6 +33,14 @@ export type ToolResponse<TDetails = unknown> = {
   details?: TDetails;
   isError?: boolean;
 };
+
+export interface ReadFileToolDetails {
+  startLine: number;
+  endLine: number;
+  lineCount: number;
+  truncated: boolean;
+  nextOffset?: number;
+}
 
 interface ToolContext {
   cwd: string;
@@ -50,6 +67,41 @@ function formatToolError(error: unknown): McpContent[] {
   return [{ type: "text", text: message }];
 }
 
+function encodePowerShellCommand(script: string): string {
+  return Buffer.from(script, "utf16le").toString("base64");
+}
+
+function utf8Base64(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64");
+}
+
+export function windowsBashPowerShellArgs(command: string, cwd: string): string[] {
+  const encodedCommand = utf8Base64(command);
+  const encodedCwd = utf8Base64(cwd);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$cwd = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedCwd}'))`,
+    `$bashCommand = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedCommand}'))`,
+    "Set-Location -LiteralPath $cwd",
+    "& bash -lc $bashCommand",
+    "exit $LASTEXITCODE",
+  ].join("\n");
+
+  return [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-EncodedCommand",
+    encodePowerShellCommand(script),
+  ];
+}
+
+function shellOutput(stdout: string | Buffer | undefined, stderr: string | Buffer | undefined): string {
+  return [stdout?.toString(), stderr?.toString()]
+    .filter((part): part is string => Boolean(part))
+    .join("");
+}
+
 async function runTool<TInput, TDetails = unknown>(
   execute: (input: TInput) => Promise<AgentToolResult<TDetails>>,
   input: TInput,
@@ -66,8 +118,33 @@ async function runTool<TInput, TDetails = unknown>(
   }
 }
 
-export async function readFileTool(input: ReadToolInput, context: ToolContext): Promise<ToolResponse> {
+export async function readFileTool(input: ReadToolInput, context: ToolContext): Promise<ToolResponse<ReadFileToolDetails>> {
   const path = resolveAllowedPath(input.path, context.cwd, context.readRoots ?? [context.root]);
+  if (input.offset !== undefined || input.limit !== undefined) {
+    try {
+      const range = await readTextFileRange({
+        path,
+        offset: input.offset,
+        limit: input.limit,
+      });
+
+      const details: ReadFileToolDetails = {
+        startLine: range.startLine,
+        endLine: range.endLine,
+        lineCount: range.lineCount,
+        truncated: range.truncated,
+      };
+      if (range.nextOffset !== undefined) details.nextOffset = range.nextOffset;
+
+      return {
+        content: [{ type: "text", text: range.content }],
+        details,
+      };
+    } catch (error) {
+      return { content: formatToolError(error), isError: true };
+    }
+  }
+
   const tool = createReadTool(context.cwd);
 
   return runTool((params) => tool.execute("read_file", params), {
@@ -119,8 +196,34 @@ export async function listDirectoryTool(input: LsToolInput, context: ToolContext
 }
 
 export async function runShellTool(input: BashToolInput, context: ToolContext): Promise<ToolResponse> {
-  const tool = createBashTool(context.cwd);
   const timeout = input.timeout === undefined ? 30 : Math.min(input.timeout, 300);
+
+  if (process.platform === "win32") {
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        "powershell.exe",
+        windowsBashPowerShellArgs(input.command, context.cwd),
+        {
+          cwd: context.cwd,
+          timeout: timeout * 1000,
+          windowsHide: true,
+        },
+      );
+      return { content: [{ type: "text", text: shellOutput(stdout, stderr) }] };
+    } catch (error) {
+      const shellError = error as ExecFileException & {
+        stdout?: string | Buffer;
+        stderr?: string | Buffer;
+      };
+      const output = shellOutput(shellError.stdout, shellError.stderr);
+      return {
+        content: [{ type: "text", text: output || shellError.message }],
+        isError: true,
+      };
+    }
+  }
+
+  const tool = createBashTool(context.cwd);
 
   return runTool((params) => tool.execute("run_shell", params), {
     command: input.command,

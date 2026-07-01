@@ -121,6 +121,7 @@ assert.throws(
 );
 
 assert.equal(loadConfig(baseEnv).publicBaseUrl, "http://127.0.0.1:7676");
+assert.equal(loadConfig({ ...baseEnv, DEVSPACE_PUBLIC_BASE_URL: "" }).publicBaseUrl, "http://127.0.0.1:7676");
 assert.equal(loadConfig(baseEnv).basePath, "");
 assert.deepEqual(loadConfig(baseEnv).allowedHosts, ["localhost", "127.0.0.1", "::1"]);
 
@@ -147,6 +148,40 @@ assert.deepEqual(
 assert.deepEqual(
   loadConfig({ ...baseEnv, DEVSPACE_ALLOWED_HOSTS: "*" }).allowedHosts,
   ["*"],
+);
+assert.equal(loadConfig(baseEnv).trustedProxyAuth, undefined);
+assert.deepEqual(
+  loadConfig({
+    ...baseEnv,
+    DEVSPACE_TRUSTED_PROXY_HEADER_VALUE: "trusted-proxy-secret-long-enough",
+  }).trustedProxyAuth,
+  {
+    headerName: "x-devspace-tunnel-secret",
+    headerValue: "trusted-proxy-secret-long-enough",
+  },
+);
+assert.deepEqual(
+  loadConfig({
+    ...baseEnv,
+    DEVSPACE_TRUSTED_PROXY_HEADER_NAME: "X-Custom-Tunnel-Secret",
+    DEVSPACE_TRUSTED_PROXY_HEADER_VALUE: "trusted-proxy-secret-long-enough",
+  }).trustedProxyAuth,
+  {
+    headerName: "x-custom-tunnel-secret",
+    headerValue: "trusted-proxy-secret-long-enough",
+  },
+);
+assert.throws(
+  () => loadConfig({ ...baseEnv, DEVSPACE_TRUSTED_PROXY_HEADER_VALUE: "too-short" }),
+  /DEVSPACE_TRUSTED_PROXY_HEADER_VALUE must be at least 16 characters long/,
+);
+assert.throws(
+  () => loadConfig({
+    ...baseEnv,
+    DEVSPACE_TRUSTED_PROXY_HEADER_NAME: "Bad Header",
+    DEVSPACE_TRUSTED_PROXY_HEADER_VALUE: "trusted-proxy-secret-long-enough",
+  }),
+  /Invalid DEVSPACE_TRUSTED_PROXY_HEADER_NAME/,
 );
 
 const configDir = mkdtempSync(join(tmpdir(), "devspace-config-test-"));
@@ -177,3 +212,22 @@ assert.deepEqual(fileConfig.allowedHosts, [
   "::1",
   "devspace.example.com",
 ]);
+
+const emptyPublicBaseUrlConfigDir = mkdtempSync(join(tmpdir(), "devspace-empty-public-base-url-test-"));
+writeFileSync(
+  join(emptyPublicBaseUrlConfigDir, "config.json"),
+  JSON.stringify({
+    host: "0.0.0.0",
+    port: 7676,
+    allowedRoots: [process.cwd()],
+    publicBaseUrl: "",
+  }),
+);
+writeFileSync(
+  join(emptyPublicBaseUrlConfigDir, "auth.json"),
+  JSON.stringify({
+    ownerToken: "persisted-owner-token-long-enough",
+  }),
+);
+
+assert.equal(loadConfig({ DEVSPACE_CONFIG_DIR: emptyPublicBaseUrlConfigDir }).publicBaseUrl, "http://127.0.0.1:7676");
