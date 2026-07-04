@@ -94,6 +94,12 @@ Legacy project paths such as `.pi/skills` can be added through `DEVSPACE_SKILL_P
 When `open_workspace` returns matching skills, the model should read the
 advertised `SKILL.md` before following that skill.
 
+Slash-prefixed skill requests should be resolved against the skills returned by
+`open_workspace`, including `DEVSPACE_AGENT_DIR/skills`, which defaults to
+`~/.codex/skills`. `@name` references should be treated as workspace-relative
+file, directory, or symbol references from the current project directory, not as
+skill requests.
+
 Skill paths may be outside the workspace. DevSpace only permits reading:
 
 - advertised `SKILL.md` files

@@ -5,6 +5,7 @@ const windows = runtimeEnvironment("win32");
 assert.equal(windows.label, "Windows");
 assert.match(windows.pathStyle, /D:\\workplace/);
 assert.match(windows.shellExecution, /PowerShell/);
+assert.match(windows.shellExecution, /Git Bash/);
 assert.match(windows.shellExecution, /bash -lc/);
 assert.match(windows.guidance, /workingDirectory/);
 assert.match(windows.guidance, /\/d\/D/);

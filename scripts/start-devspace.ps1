@@ -2,7 +2,8 @@ param(
   [string]$ConfigDir = "C:\Users\Administrator\.devspace",
   [string]$TrustedProxySecretFile,
   [switch]$Restart,
-  [switch]$NoRestart
+  [switch]$NoRestart,
+  [switch]$Foreground
 )
 
 Set-StrictMode -Version Latest
@@ -11,6 +12,47 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")
 $cliPath = Join-Path $repoRoot "dist\cli.js"
 $node = (Get-Command node.exe -ErrorAction Stop).Source
+
+if (-not $Foreground) {
+  $timestamp = Get-Date -Format "yyyyMMddHHmmss"
+  $stdoutLog = Join-Path $env:TEMP "devspace-start-$timestamp.out.log"
+  $stderrLog = Join-Path $env:TEMP "devspace-start-$timestamp.err.log"
+  $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
+  $arguments = @(
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    $PSCommandPath,
+    "-Foreground",
+    "-ConfigDir",
+    $ConfigDir
+  )
+
+  if ($TrustedProxySecretFile) {
+    $arguments += @("-TrustedProxySecretFile", $TrustedProxySecretFile)
+  }
+  if ($Restart) {
+    $arguments += "-Restart"
+  }
+  if ($NoRestart) {
+    $arguments += "-NoRestart"
+  }
+
+  $process = Start-Process `
+    -FilePath $powershell `
+    -ArgumentList $arguments `
+    -WorkingDirectory $repoRoot `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $stdoutLog `
+    -RedirectStandardError $stderrLog `
+    -PassThru
+
+  Write-Output ("DevSpace background process started: {0}" -f $process.Id)
+  Write-Output ("stdout: {0}" -f $stdoutLog)
+  Write-Output ("stderr: {0}" -f $stderrLog)
+  exit 0
+}
 
 if (-not $TrustedProxySecretFile) {
   $TrustedProxySecretFile = Join-Path $ConfigDir "trusted-proxy.secret"

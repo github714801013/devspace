@@ -12,9 +12,9 @@ export function runtimeEnvironment(platform: NodeJS.Platform = process.platform)
       platform,
       label: "Windows",
       pathStyle: "Windows paths such as D:\\workplace\\project",
-      shellExecution: "PowerShell launches bash commands with bash -lc from the resolved workspace directory.",
+      shellExecution: "PowerShell launches Git Bash with bash -lc from the resolved workspace directory.",
       guidance:
-        "Use the bash tool's workingDirectory parameter for directory changes. Do not generate Linux cd prefixes such as /d/... or /d/D/... for Windows workspaces.",
+        "Use the bash tool's workingDirectory parameter for directory changes. Do not generate Linux cd prefixes such as /d/... or /d/D/... for Windows workspaces. Install Git for Windows so DevSpace avoids WSL bash under service accounts.",
     };
   }
 

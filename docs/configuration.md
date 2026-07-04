@@ -128,6 +128,12 @@ It also keeps compatibility with:
 
 Legacy project paths such as `.pi/skills` can be added through `DEVSPACE_SKILL_PATHS` when needed.
 
+Slash-prefixed skill requests should be resolved against the skills returned by
+`open_workspace`, including `DEVSPACE_AGENT_DIR/skills`, which defaults to
+`~/.codex/skills`. `@name` references should be treated as workspace-relative
+file, directory, or symbol references from the current project directory, not as
+skill requests.
+
 Example:
 
 ```bash
